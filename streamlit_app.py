@@ -817,4 +817,4 @@ st.divider()
 st.caption(
     "Powered by Google Gemini 2.5 Flash | "
     "Universal Business AI Assistant"
-)
+        )
