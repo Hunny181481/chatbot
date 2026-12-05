@@ -1,6 +1,7 @@
 
 import streamlit as st
-import openai
+from google import genai
+from google.genai import types
 import os
 import csv
 import json
@@ -18,7 +19,7 @@ st.set_page_config(
     layout="wide"
 )
 
-MODEL = "gpt-4o-mini"
+MODEL = "gemini-2.5-flash"
 
 CONFIG_FILE = Path("business_config.json")
 LEADS_FILE = Path("leads.csv")
@@ -46,31 +47,27 @@ LEAD_COLUMNS = [
 
 
 # ==========================================
-# 2. API KEY
+# 2. GEMINI API KEY
 # ==========================================
 
-def get_api_key():
-    key = os.getenv("OPENAI_API_KEY", "")
-
-    if not key:
-        try:
-            key = st.secrets.get("OPENAI_API_KEY", "")
-        except Exception:
-            key = ""
-
-    return key
-
-
-api_key = get_api_key()
-
-if not api_key:
+try:
+    GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
+except (KeyError, FileNotFoundError):
     st.error(
-        "OpenAI API key missing. "
-        "Add OPENAI_API_KEY in Replit Secrets."
+        "Gemini API key missing. "
+        "Please add GEMINI_API_KEY in Replit Secrets."
     )
     st.stop()
 
-client = openai.OpenAI(api_key=api_key)
+if not GEMINI_API_KEY:
+    st.error("GEMINI_API_KEY is empty.")
+    st.stop()
+
+try:
+    client = genai.Client(api_key=GEMINI_API_KEY)
+except Exception as error:
+    st.error(f"Gemini client initialization failed: {error}")
+    st.stop()
 
 
 # ==========================================
@@ -91,11 +88,20 @@ DEFAULT_BUSINESS = {
 def load_business():
 
     if CONFIG_FILE.exists():
+
         try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as file:
+            with open(
+                CONFIG_FILE,
+                "r",
+                encoding="utf-8"
+            ) as file:
+
                 data = json.load(file)
 
-            return {**DEFAULT_BUSINESS, **data}
+            return {
+                **DEFAULT_BUSINESS,
+                **data
+            }
 
         except (json.JSONDecodeError, OSError):
             pass
@@ -105,8 +111,18 @@ def load_business():
 
 def save_business(data):
 
-    with open(CONFIG_FILE, "w", encoding="utf-8") as file:
-        json.dump(data, file, indent=4, ensure_ascii=False)
+    with open(
+        CONFIG_FILE,
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        json.dump(
+            data,
+            file,
+            indent=4,
+            ensure_ascii=False
+        )
 
 
 # ==========================================
@@ -133,6 +149,9 @@ if "lead_draft" not in st.session_state:
 if "saved_signatures" not in st.session_state:
     st.session_state.saved_signatures = set()
 
+if "lead_capture_enabled" not in st.session_state:
+    st.session_state.lead_capture_enabled = True
+
 
 # ==========================================
 # 5. CSV MANAGEMENT
@@ -141,6 +160,7 @@ if "saved_signatures" not in st.session_state:
 def initialize_csv():
 
     if not LEADS_FILE.exists():
+
         with open(
             LEADS_FILE,
             "w",
@@ -185,6 +205,7 @@ def get_business_instructions(business):
     category = business["category"]
 
     instructions = {
+
         "Clinic / Healthcare": """
 You are a professional clinic receptionist.
 
@@ -304,7 +325,10 @@ contact the business.
 """
     }
 
-    return instructions.get(category, instructions["Other"])
+    return instructions.get(
+        category,
+        instructions["Other"]
+    )
 
 
 def build_system_prompt(business):
@@ -351,7 +375,7 @@ IMPORTANT INSTRUCTIONS:
 
 
 # ==========================================
-# 7. LEAD EXTRACTION
+# 7. GEMINI LEAD EXTRACTION
 # ==========================================
 
 def extract_lead_details(messages):
@@ -361,7 +385,7 @@ def extract_lead_details(messages):
     extraction_prompt = f"""
 Extract customer lead information from this conversation.
 
-Return ONLY valid JSON with these exact keys:
+Return ONLY a JSON object with these exact keys:
 
 {{
     "name": "",
@@ -386,25 +410,16 @@ Conversation:
 
     try:
 
-        response = client.chat.completions.create(
+        response = client.models.generate_content(
             model=MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You extract customer enquiry details into JSON."
-                },
-                {
-                    "role": "user",
-                    "content": extraction_prompt
-                }
-            ],
-            response_format={"type": "json_object"},
-            temperature=0
+            contents=extraction_prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0
+            )
         )
 
-        result = json.loads(
-            response.choices[0].message.content
-        )
+        result = json.loads(response.text or "{}")
 
         return {
             "name": str(result.get("name", "")).strip(),
@@ -417,7 +432,9 @@ Conversation:
             ).strip()
         }
 
-    except Exception:
+    except Exception as error:
+
+        print(f"Lead extraction error: {error}")
         return {}
 
 
@@ -430,7 +447,10 @@ def process_lead(business):
     if not st.session_state.messages:
         return
 
-    if not st.session_state.get("lead_capture_enabled", True):
+    if not st.session_state.get(
+        "lead_capture_enabled",
+        True
+    ):
         return
 
     extracted = extract_lead_details(
@@ -443,16 +463,17 @@ def process_lead(business):
     draft = st.session_state.lead_draft
 
     for field in draft:
+
         if extracted.get(field):
             draft[field] = extracted[field]
 
     phone_digits = re.sub(
-        r"\D", "", draft["phone"]
+        r"\D",
+        "",
+        draft["phone"]
     )
 
-    valid_phone = (
-        10 <= len(phone_digits) <= 15
-    )
+    valid_phone = 10 <= len(phone_digits) <= 15
 
     if (
         draft["name"]
@@ -472,7 +493,9 @@ def process_lead(business):
 
             save_lead(draft, business)
 
-            st.session_state.saved_signatures.add(signature)
+            st.session_state.saved_signatures.add(
+                signature
+            )
 
             st.session_state.lead_draft = {
                 "name": "",
@@ -485,7 +508,37 @@ def process_lead(business):
 
 
 # ==========================================
-# 9. SIDEBAR ADMIN PANEL
+# 9. CONVERT CHAT HISTORY FOR GEMINI
+# ==========================================
+
+def convert_history_for_gemini(messages):
+
+    history = []
+
+    for message in messages[-20:]:
+
+        role = (
+            "model"
+            if message["role"] == "assistant"
+            else "user"
+        )
+
+        history.append(
+            types.Content(
+                role=role,
+                parts=[
+                    types.Part.from_text(
+                        text=message["content"]
+                    )
+                ]
+            )
+        )
+
+    return history
+
+
+# ==========================================
+# 10. SIDEBAR ADMIN PANEL
 # ==========================================
 
 with st.sidebar:
@@ -501,8 +554,11 @@ with st.sidebar:
         category = st.selectbox(
             "Business Category",
             CATEGORIES,
-            index=CATEGORIES.index(current["category"])
-            if current["category"] in CATEGORIES else 7
+            index=(
+                CATEGORIES.index(current["category"])
+                if current["category"] in CATEGORIES
+                else 7
+            )
         )
 
         name = st.text_input(
@@ -540,7 +596,7 @@ with st.sidebar:
 
         capture = st.checkbox(
             "Enable automatic lead capture",
-            value=True
+            value=st.session_state.lead_capture_enabled
         )
 
         activate = st.form_submit_button(
@@ -551,6 +607,7 @@ with st.sidebar:
         if activate:
 
             if not name.strip():
+
                 st.error("Business name is required.")
 
             else:
@@ -568,10 +625,13 @@ with st.sidebar:
                 save_business(new_business)
 
                 st.session_state.business = new_business
+
                 st.session_state.active_business = True
+
                 st.session_state.lead_capture_enabled = capture
 
-                # Avoid mixing two businesses' conversations
+                # Prevent mixing business conversations
+
                 st.session_state.messages = []
 
                 st.session_state.lead_draft = {
@@ -584,6 +644,7 @@ with st.sidebar:
                 st.session_state.saved_signatures = set()
 
                 st.success("Business bot activated!")
+
                 st.rerun()
 
     st.divider()
@@ -594,9 +655,7 @@ with st.sidebar:
 
     if LEADS_FILE.exists():
 
-        with open(
-            LEADS_FILE, "rb"
-        ) as file:
+        with open(LEADS_FILE, "rb") as file:
 
             st.download_button(
                 label="⬇️ Download Leads CSV",
@@ -611,19 +670,25 @@ with st.sidebar:
         "local file. Protect access to this file."
     )
 
-    if st.button("🗑️ Clear Chat", use_container_width=True):
+    if st.button(
+        "🗑️ Clear Chat",
+        use_container_width=True
+    ):
+
         st.session_state.messages = []
+
         st.session_state.lead_draft = {
             "name": "",
             "phone": "",
             "requirement": "",
             "booking_date": ""
         }
+
         st.rerun()
 
 
 # ==========================================
-# 10. MAIN CHAT INTERFACE
+# 11. MAIN CHAT INTERFACE
 # ==========================================
 
 st.title("🤖 Universal AI Chatbot")
@@ -661,7 +726,7 @@ st.info(
 
 
 # ==========================================
-# 11. DISPLAY CHAT HISTORY
+# 12. DISPLAY CHAT HISTORY
 # ==========================================
 
 for message in st.session_state.messages:
@@ -672,7 +737,7 @@ for message in st.session_state.messages:
 
 
 # ==========================================
-# 12. CUSTOMER MESSAGE
+# 13. CUSTOMER MESSAGE AND GEMINI RESPONSE
 # ==========================================
 
 user_input = st.chat_input(
@@ -687,26 +752,31 @@ if user_input:
     })
 
     with st.chat_message("user"):
+
         st.markdown(user_input)
 
     with st.chat_message("assistant"):
 
         try:
 
-            response = client.chat.completions.create(
+            gemini_history = convert_history_for_gemini(
+                st.session_state.messages
+            )
+
+            response = client.models.generate_content(
                 model=MODEL,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": build_system_prompt(business)
-                    }
-                ] + st.session_state.messages[-20:],
-                temperature=0.5,
-                max_tokens=600
+                contents=gemini_history,
+                config=types.GenerateContentConfig(
+                    system_instruction=build_system_prompt(
+                        business
+                    ),
+                    temperature=0.5,
+                    max_output_tokens=600
+                )
             )
 
             assistant_reply = (
-                response.choices[0].message.content
+                response.text
                 or "Sorry, I could not generate a reply."
             )
 
@@ -717,34 +787,34 @@ if user_input:
                 "content": assistant_reply
             })
 
+            # Extract and save customer lead
+
             process_lead(business)
 
             if st.session_state.get("lead_saved_notice"):
-                st.toast("Customer enquiry saved successfully!")
+
+                st.toast(
+                    "Customer enquiry saved successfully!"
+                )
+
                 st.session_state.lead_saved_notice = False
-
-        except openai.OpenAIError as error:
-
-            st.error(
-                "AI service error. Please check your API "
-                "key, account and API usage. "
-                f"Details: {error}"
-            )
 
         except Exception as error:
 
             st.error(
-                f"Something went wrong: {error}"
+                "Gemini API error. Please check your API key, "
+                "model availability, quota and internet connection. "
+                f"Details: {error}"
             )
 
 
 # ==========================================
-# 13. FOOTER
+# 14. FOOTER
 # ==========================================
 
 st.divider()
 
 st.caption(
-    "Powered by OpenAI GPT-4o-mini | "
+    "Powered by Google Gemini 2.5 Flash | "
     "Universal Business AI Assistant"
 )
