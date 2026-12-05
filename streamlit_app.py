@@ -2,7 +2,6 @@
 import streamlit as st
 from google import genai
 from google.genai import types
-import os
 import csv
 import json
 import re
@@ -19,7 +18,7 @@ st.set_page_config(
     layout="wide"
 )
 
-MODEL = "gemini-2.5-flash"
+MODEL = "gemini-3.5-flash-lite"
 
 CONFIG_FILE = Path("business_config.json")
 LEADS_FILE = Path("leads.csv")
@@ -47,26 +46,23 @@ LEAD_COLUMNS = [
 
 
 # ==========================================
-# 2. GEMINI API KEY
+# 2. GEMINI AUTHENTICATION
 # ==========================================
 
 try:
-    GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
-except (KeyError, FileNotFoundError):
+    client = genai.Client(
+        api_key=st.secrets["GEMINI_API_KEY"]
+    )
+
+except KeyError:
     st.error(
-        "Gemini API key missing. "
-        "Please add GEMINI_API_KEY in Replit Secrets."
+        "GEMINI_API_KEY is missing. "
+        "Please add it in Replit Secrets."
     )
     st.stop()
 
-if not GEMINI_API_KEY:
-    st.error("GEMINI_API_KEY is empty.")
-    st.stop()
-
-try:
-    client = genai.Client(api_key=GEMINI_API_KEY)
 except Exception as error:
-    st.error(f"Gemini client initialization failed: {error}")
+    st.error(f"Gemini initialization error: {error}")
     st.stop()
 
 
@@ -447,10 +443,7 @@ def process_lead(business):
     if not st.session_state.messages:
         return
 
-    if not st.session_state.get(
-        "lead_capture_enabled",
-        True
-    ):
+    if not st.session_state.lead_capture_enabled:
         return
 
     extracted = extract_lead_details(
@@ -508,7 +501,7 @@ def process_lead(business):
 
 
 # ==========================================
-# 9. CONVERT CHAT HISTORY FOR GEMINI
+# 9. GEMINI CHAT HISTORY
 # ==========================================
 
 def convert_history_for_gemini(messages):
@@ -630,8 +623,6 @@ with st.sidebar:
 
                 st.session_state.lead_capture_enabled = capture
 
-                # Prevent mixing business conversations
-
                 st.session_state.messages = []
 
                 st.session_state.lead_draft = {
@@ -737,7 +728,7 @@ for message in st.session_state.messages:
 
 
 # ==========================================
-# 13. CUSTOMER MESSAGE AND GEMINI RESPONSE
+# 13. CUSTOMER MESSAGE + GEMINI RESPONSE
 # ==========================================
 
 user_input = st.chat_input(
@@ -787,8 +778,6 @@ if user_input:
                 "content": assistant_reply
             })
 
-            # Extract and save customer lead
-
             process_lead(business)
 
             if st.session_state.get("lead_saved_notice"):
@@ -802,8 +791,8 @@ if user_input:
         except Exception as error:
 
             st.error(
-                "Gemini API error. Please check your API key, "
-                "model availability, quota and internet connection. "
+                "Gemini API error. Check your API key, "
+                "model availability and quota. "
                 f"Details: {error}"
             )
 
@@ -815,6 +804,6 @@ if user_input:
 st.divider()
 
 st.caption(
-    "Powered by Google Gemini 2.5 Flash | "
+    "Powered by Google Gemini 3.5 Flash-Lite | "
     "Universal Business AI Assistant"
-        )
+)
